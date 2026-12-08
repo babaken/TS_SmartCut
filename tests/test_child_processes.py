@@ -238,3 +238,25 @@ def test_bundled_qt_paths_are_forgotten_after_qt_has_its_own(qapp, monkeypatch):
     child_processes.forget_bundled_qt_paths(env)
     assert env == {"PATH": "p"}
     assert QCoreApplication.libraryPaths() == paths  # アプリ自身の探し場所は変わらない
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows だけ今いるフォルダを探す")
+def test_resolve_tool_does_not_use_the_current_folder(tmp_path, monkeypatch):
+    # 名前だけの ffmpeg を、今いるフォルダからは探さない。PATH にあればそれ、無ければ名前のまま
+    # (2026-12-07 のセキュリティ診断)
+    from ts_smartcut.system.child_processes import resolve_tool
+
+    here = tmp_path / "here"
+    here.mkdir()
+    (here / "tssc_fake_tool.exe").write_bytes(b"")
+    on_path = tmp_path / "bin"
+    on_path.mkdir()
+    monkeypatch.chdir(here)
+    monkeypatch.setenv("PATH", str(on_path))
+    assert resolve_tool("tssc_fake_tool") == "tssc_fake_tool"
+    (on_path / "tssc_fake_tool.exe").write_bytes(b"")
+    assert resolve_tool("tssc_fake_tool") == str(on_path / "tssc_fake_tool.exe")
+    # パスで指定したものはそのまま
+    assert resolve_tool(str(here / "tssc_fake_tool.exe")) == str(here / "tssc_fake_tool.exe")
+    monkeypatch.setenv("PATH", f".{os.pathsep}{on_path}")  # 相対パスの PATH は使わない
+    assert resolve_tool("tssc_fake_tool") == str(on_path / "tssc_fake_tool.exe")

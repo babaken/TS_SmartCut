@@ -30,6 +30,13 @@ def test_add_to_batch_and_process_end_to_end(window, qapp, interlaced_sample_vid
     # バッチが終わったら、特徴を保存した録画の局でしきい値の自動補正を始める(設計書 §31.9、2026-10-15)
     tune_calls = []
     monkeypatch.setattr(window.auto_tuner, "start", lambda keys=(): tune_calls.append(list(keys)) or True)
+
+    # 特徴は計算できなかったことにする(この 3 秒の TS は PC によって計算できたりできなかったりする)。
+    # 特徴の失敗では変換は止まらない
+    def cannot_compute(*args, **kwargs):
+        raise RuntimeError("features are not computed in this test")
+
+    monkeypatch.setattr(window.feature_worker, "_compute", cannot_compute)
     window.open_file(interlaced_sample_video)
     pump_events(qapp, lambda: window.preview_widget.get_current_frame() is not None, timeout_ms=3000)
 
@@ -58,7 +65,7 @@ def test_add_to_batch_and_process_end_to_end(window, qapp, interlaced_sample_vid
     assert item.output_path is not None
     assert item.output_path.exists()
     qapp.processEvents()
-    assert tune_calls == []  # この MP4 は特徴を計算できない → 記録が増えていないので補正しない
+    assert tune_calls == []  # 特徴を保存した録画が無い → 補正しない
     with window.feature_worker._lock:
         window.feature_worker._saved.append(999)  # 特徴を保存した録画(DB に無い録画 = 局が分からない)
     window.batch_list_view.batch_finished.emit()

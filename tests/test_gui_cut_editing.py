@@ -60,7 +60,7 @@ def test_open_file_creates_cut_manager_and_keyframes(window, interlaced_sample_v
     assert window.cut_manager is not None
     assert window.cut_manager.cuts == []
     assert window._keyframes == [0, 10, 20, 30, 40, 50, 60, 70]
-    assert window.timeline._total_frames == 75
+    assert window.timeline._total_frames == window.file_info.total_frames  # TS は見積もり(75 か 76)
 
 
 def test_open_file_builds_waveform_in_background_and_setting_toggles_display(window, qapp):

@@ -329,7 +329,7 @@ def test_features_are_computed_for_each_item_before_it_is_done(settings, isolate
     with isolated_autocut_history.db.get_connection() as conn:
         ids = [row[0] for row in conn.execute("SELECT id FROM recordings ORDER BY id")]
     assert [job.recording_id for job in jobs] == ids
-    assert worker.ffmpeg_path == "ffmpeg"
+    assert worker.ffmpeg_path == mgr.ffmpeg.ffmpeg_path
     # 進み具合: 特徴の計算(読んだコマ数 / フレーム数)
     features = [p for p in progress if p.current_phase == PHASE_FEATURES]
     assert [(p.current_file, p.total_files) for p in features if p.progress_percent == 50.0] == [(1, 2), (2, 2)]
@@ -821,3 +821,42 @@ def test_skip_after_the_join_places_no_output(settings, monkeypatch):
     assert mgr.items[0].status == STATUS_SKIPPED
     out_dir = Path(settings.default_output_dir)
     assert not [p for p in out_dir.rglob("*") if p.is_file()]  # 出力も作りかけも残らない
+
+
+def test_skip_after_stop_is_still_a_skip(settings):
+    # 停止(今の項目を終えてから止まる)の後に押したスキップは、その項目を Skipped にして止まる。停止の印で
+    # 中止と同じ E504 のエラーになっていた(2026-12-08 のレビュー)
+    mgr = BatchManager(settings, ffmpeg=FakeFFmpegWrapper())
+    mgr.add_item(_file_info("a"))
+    mgr.add_item(_file_info("b"))
+
+    def _on_progress(event):
+        if event.current_file == 1 and not mgr.skip_requested:
+            mgr.stop()
+            mgr.skip_current()
+
+    mgr.start(progress_callback=_on_progress)
+    mgr.thread.join(timeout=5)
+
+    assert mgr.items[0].status == STATUS_SKIPPED
+    assert mgr.items[0].error_code is None
+    assert mgr.items[1].status == STATUS_IDLE
+
+
+def test_cancel_then_skip_is_still_a_cancel(settings):
+    # 中止の後のスキップは中止のまま(E504)
+    mgr = BatchManager(settings, ffmpeg=FakeFFmpegWrapper())
+    mgr.add_item(_file_info("a"))
+    mgr.add_item(_file_info("b"))
+
+    def _on_progress(event):
+        if event.current_file == 1 and not mgr.skip_requested:
+            mgr.cancel()
+            mgr.skip_current()
+
+    mgr.start(progress_callback=_on_progress)
+    mgr.thread.join(timeout=5)
+
+    assert mgr.items[0].status == STATUS_ERROR
+    assert mgr.items[0].error_code == "E504"
+    assert mgr.items[1].status == STATUS_IDLE

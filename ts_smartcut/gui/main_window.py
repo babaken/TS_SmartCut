@@ -77,6 +77,7 @@ from ts_smartcut.gui.about_dialog import show_about_dialog
 from ts_smartcut.gui.audio_select_dialog import AudioSelectDialog
 from ts_smartcut.gui.batch_list_view import BatchListView
 from ts_smartcut.gui import output_name_dialog
+from ts_smartcut.gui.plain_text import install_plain_text_filter
 from ts_smartcut.gui.preview_widget import PreviewWidget
 from ts_smartcut.gui.seek_slider import SeekSlider
 from ts_smartcut.gui.settings_dialog import SettingsDialog
@@ -256,6 +257,8 @@ class MainWindow(QMainWindow):
         shortcut_presets: Optional[ShortcutPresetManager] = None,
     ):
         super().__init__()
+        # 録画の局名・番組名・ファイル名などを HTML として描かない(gui/plain_text.py)
+        install_plain_text_filter()
         self.settings = settings or AppSettings()
         self.recent_files = recent_files or RecentFilesManager(max_count=self.settings.recent_files_count)
         self.shortcut_presets = shortcut_presets or ShortcutPresetManager()
@@ -893,7 +896,7 @@ class MainWindow(QMainWindow):
 
     def _read_file_data(self, path: Path):
         """録画を開く時の重い読み込み(裏のスレッドで呼ぶ)。"""
-        file_info = self.ffmpeg.get_file_info(path)
+        file_info = self.ffmpeg.get_file_info(path, require_mpegts=True)
         try:
             scan_type = self.ffmpeg.get_scan_type(path)
         except TSSmartCutError:

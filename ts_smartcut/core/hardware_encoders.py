@@ -23,6 +23,8 @@ from ts_smartcut.ffmpeg.gpu import (
 )
 from ts_smartcut.i18n.language_manager import english
 from ts_smartcut.models import AppSettings
+from ts_smartcut.system.atomic_file import write_text_atomic
+from ts_smartcut.system.child_processes import resolve_tool
 from ts_smartcut.system.dependency_checker import DependencyChecker
 
 logger = logging.getLogger(__name__)
@@ -36,7 +38,7 @@ def detection_path() -> Path:
 
 
 def _tool_path(configured: Optional[Path], default: str) -> str:
-    return str(configured) if configured else default
+    return str(resolve_tool(configured if configured else default))
 
 
 def _ffmpeg(settings: AppSettings) -> str:
@@ -84,7 +86,7 @@ def get_hardware_encoders(settings: AppSettings, force: bool = False) -> Hardwar
         logger.info("Hardware encoder detection result: %s", _cached.describe(english).replace("\n", " / "))
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(_cached.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+            write_text_atomic(path, json.dumps(_cached.to_dict(), ensure_ascii=False, indent=2))
         except OSError as e:
             logger.warning("Could not save the hardware encoder detection result: %s", e)
         return _cached

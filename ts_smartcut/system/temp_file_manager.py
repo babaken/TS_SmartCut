@@ -18,6 +18,8 @@ logger = logging.getLogger(__name__)
 
 RUN_DIR_PREFIX = "run_"
 _LOCK_NAME = ".lock"
+# 処理ごとの一時フォルダを作り直す回数の上限(別の処理の掃除と重なった時)
+_RUN_DIR_ATTEMPTS = 5
 # アプリの一時フォルダ(実行ファイルの直下)の名前
 APP_TEMP_DIR_NAME = "Temp"
 # キーフレームのキャッシュのフォルダ(実行ファイルの直下)の名前
@@ -110,6 +112,14 @@ def _unlock(handle: IO[bytes]) -> None:
         pass
 
 
+def _is_same_file(handle: IO[bytes], path: Path) -> bool:
+    """開いている handle が、今 path にあるファイルか(消されて別のものになっていないか)。"""
+    try:
+        return os.path.samestat(os.fstat(handle.fileno()), os.stat(path))
+    except OSError:
+        return False
+
+
 def _tree_size(path: Path) -> tuple[int, int]:
     files = [p for p in path.rglob("*") if p.is_file() and p.name != _LOCK_NAME]
     return len(files), sum(p.stat().st_size for p in files)
@@ -124,14 +134,27 @@ def remove_stale_temp_files(base: Path) -> StaleTempSummary:
     for entry in base.iterdir():
         if entry.is_dir() and entry.name.startswith(RUN_DIR_PREFIX):
             lock_path = entry / _LOCK_NAME
-            try:
-                with open(lock_path, "ab") as handle:
-                    if not _try_lock(handle):
-                        continue  # 使用中
-                    n, size = _tree_size(entry)
-                    _unlock(handle)
-            except OSError:
-                continue
+            if lock_path.exists():
+                try:
+                    # .lock は作らない(r+b)。作ると、作ったばかりでまだ .lock を開いていない処理のロックを
+                    # こちらが先に取って消してしまう(2026-12-08 のレビュー)
+                    with open(lock_path, "r+b") as handle:
+                        if not _try_lock(handle):
+                            continue  # 使用中
+                        n, size = _tree_size(entry)
+                        _unlock(handle)
+                except OSError:
+                    continue
+            else:
+                # .lock の無いフォルダ: 空なら、別の処理が作ったばかりで .lock をまだ開いていないことがあるので
+                # フォルダだけを消す(作った処理は .lock を開けずに作り直す)。中身があれば前回消し残した残り
+                # (使用中で消せなかったファイル。.lock は消えている)
+                try:
+                    entry.rmdir()
+                    continue
+                except OSError:
+                    pass
+                n, size = _tree_size(entry)
             shutil.rmtree(entry, ignore_errors=True)
             if entry.exists():
                 # Windowsでは書き込み中のファイルは消せない(異常終了したアプリの
@@ -148,13 +171,27 @@ def remove_stale_temp_files(base: Path) -> StaleTempSummary:
 @contextmanager
 def locked_run_dir(base: Path) -> Iterator[Path]:
     """この処理専用の一時フォルダ(base/run_<id>)を作り、使っている間ロックする。
-    抜ける時に中身ごと削除する。"""
-    run_dir = base / f"{RUN_DIR_PREFIX}{uuid.uuid4().hex}"
-    run_dir.mkdir(parents=True)
-    handle = open(run_dir / _LOCK_NAME, "ab")
+    抜ける時に中身ごと削除する。
+
+    作ってからロックするまでの間に、別の処理(別のアプリ)の remove_stale_temp_files が同じフォルダの
+    ロックを先に取って消すことがある(2026-12-08 のレビュー)。ロックが取れない・取った .lock がもう
+    フォルダに無い時は、別の名前で作り直す。"""
+    for _attempt in range(_RUN_DIR_ATTEMPTS):
+        run_dir = base / f"{RUN_DIR_PREFIX}{uuid.uuid4().hex}"
+        run_dir.mkdir(parents=True)
+        lock_path = run_dir / _LOCK_NAME
+        try:
+            handle = open(lock_path, "ab")
+        except FileNotFoundError:
+            continue  # 空のフォルダを消された
+        if _try_lock(handle):
+            if _is_same_file(handle, lock_path):
+                break
+            _unlock(handle)
+        handle.close()
+    else:
+        raise OSError(f"Cannot lock the temporary folder: {base}")
     try:
-        if not _try_lock(handle):
-            raise OSError(f"Cannot lock the temporary folder: {run_dir}")
         yield run_dir
     finally:
         _unlock(handle)

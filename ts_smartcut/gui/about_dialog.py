@@ -10,7 +10,8 @@ import html
 import sys
 
 import PySide6
-from PySide6.QtCore import qVersion
+from PySide6.QtCore import Qt, qVersion
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QMessageBox, QWidget
 
 from ts_smartcut import __version__
@@ -36,4 +37,13 @@ def build_about_html(lang: LanguageManager) -> str:
 
 
 def show_about_dialog(parent: QWidget, lang: LanguageManager) -> None:
-    QMessageBox.about(parent, lang.get("menu.version_info"), build_about_html(lang))
+    # QMessageBox.about と同じ形。HTML で書くので RichText を明示する(明示しないと gui/plain_text.py が
+    # 文字のまま表示する)
+    box = QMessageBox(parent)
+    box.setWindowTitle(lang.get("menu.version_info"))
+    box.setTextFormat(Qt.TextFormat.RichText)
+    box.setText(build_about_html(lang))
+    icon = parent.windowIcon() if parent is not None else QIcon()
+    if not icon.isNull():
+        box.setIconPixmap(icon.pixmap(64, 64))
+    box.exec()

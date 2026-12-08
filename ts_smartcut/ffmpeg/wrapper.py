@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple, Union
 
-from ts_smartcut.errors import FFprobeError, MuxFailedError, ProcessingCancelledError
+from ts_smartcut.errors import FFprobeError, MuxFailedError, ProcessingCancelledError, ValidationError
 from ts_smartcut.ffmpeg.compat import NO_FRAMES, progress_frames
 from ts_smartcut.models import AppSettings, FileCutInfo
 from ts_smartcut.system.child_processes import (
@@ -28,6 +28,7 @@ from ts_smartcut.system.child_processes import (
     end_with_this_process,
     kill_process_tree,
     launch_prefix,
+    resolve_tool,
     run_until_stalled,
     no_window,
 )
@@ -257,10 +258,11 @@ class FFmpegWrapper:
         # setすると実行中のffmpegを終了させ、run()はProcessingCancelledError(E504)
         # を送出する(以後のrun()も同じ)。中止ボタン用。使う側がclear()する。
         self.cancel_event = threading.Event()
-        self.ffmpeg_path: Union[str, Path] = (
+        # 名前だけの時は探す場所を決めて絶対パスにする(今いるフォルダを探さない、child_processes.resolve_tool)
+        self.ffmpeg_path: Union[str, Path] = resolve_tool(
             settings.ffmpeg_path if settings and settings.ffmpeg_path else "ffmpeg"
         )
-        self.ffprobe_path: Union[str, Path] = (
+        self.ffprobe_path: Union[str, Path] = resolve_tool(
             settings.ffprobe_path if settings and settings.ffprobe_path else "ffprobe"
         )
 
@@ -361,12 +363,20 @@ class FFmpegWrapper:
             raise FFprobeError("E102", result.stderr)
         return json.loads(result.stdout)
 
-    def get_file_info(self, file_path: Path) -> FileCutInfo:
-        """ファイル情報を取得しFileCutInfoを構築する。"""
+    def get_file_info(self, file_path: Path, require_mpegts: bool = False) -> FileCutInfo:
+        """ファイル情報を取得しFileCutInfoを構築する。
+
+        require_mpegts の時は、入れ物が TS (ffprobe の形式 mpegts。188 バイトの TS も 192 バイトの M2TS も
+        同じ。中の映像のコーデックは問わない) でなければ E207 で断る (録画を開く時)。名前が .ts でも中身が
+        ffmpeg の連結リスト(ffconcat)のテキストだと、ffprobe はそれを読んで動画として開けてしまった
+        (2026-12-07 のセキュリティ診断)。"""
         file_path = Path(file_path)
         data = self.probe(file_path)
         fmt = data.get("format", {})
         streams = data.get("streams", [])
+        if require_mpegts and "mpegts" not in str(fmt.get("format_name", "")).split(","):
+            raise ValidationError("E207", key="exceptions.not_mpegts", path=file_path,
+                                  format=fmt.get("format_name", ""))
 
         video_stream = next((s for s in streams if s.get("codec_type") == "video"), None)
         if video_stream is None:
@@ -695,7 +705,7 @@ class FFmpegWrapper:
         中止(cancel_event)で止められる。"""
         cmd = [
             str(self.ffprobe_path), "-v", "quiet", *probe_args,
-            "-show_entries", "packet=stream_index,pts_time,duration_time", "-of", "csv=p=0", str(file_path),
+            "-show_entries", "packet=stream_index,pts_time,duration_time,flags", "-of", "csv=p=0", str(file_path),
         ]
         try:
             result = run_until_stalled(cmd, STALL_SECONDS, cancel_event=self.cancel_event)
@@ -720,11 +730,16 @@ class FFmpegWrapper:
                 duration = float(fields[2])
             except (ValueError, IndexError):
                 duration = 0.0
-            target.append((pts, duration))
+            # 印(flags)の K はキーフレーム。フィールドの組を最初のキーフレームから作るのに使う
+            # (全部を「キーフレームでない」として渡していて、録画が 2 つ目のフィールドから始まると
+            # 組が半フレームずれた、2026-12-08 のレビュー)
+            key = len(fields) > 3 and "K" in fields[3]
+            target.append((pts, duration, key))
         for index, fps in (frame_rates or {}).items():
             if index in packets:
-                frames = merge_field_pictures([(pts, duration, False) for pts, duration in packets[index]], fps)
-                packets[index] = [(pts, duration) for pts, duration, _ in frames]
+                packets[index] = merge_field_pictures(packets[index], fps)
+        for index, values in packets.items():
+            packets[index] = [(pts, duration) for pts, duration, _ in values]
         for values in packets.values():
             values.sort()
         return packets
