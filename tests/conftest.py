@@ -237,10 +237,10 @@ def sample_video(tmp_path_factory) -> Path:
 
 @pytest.fixture(scope="session")
 def interlaced_sample_video(tmp_path_factory) -> Path:
-    """sample_video と同じ絵・長さで、インターレースとして符号化したもの。画面で開くテスト用:
-    プログレッシブの録画は開く時に断る(E206、2026-11-17)。"""
+    """sample_video と同じ絵・長さで、インターレースとして符号化した TS。画面で開くテスト用:
+    プログレッシブの録画は開く時に断り(E206、2026-11-17)、入れ物が TS でないファイルも断る(E207、2026-12-08)。"""
     out_dir = tmp_path_factory.mktemp("ffmpeg_fixtures_interlaced")
-    path = out_dir / "sample.mp4"
+    path = out_dir / "sample.ts"
     subprocess.run(
         [
             "ffmpeg", "-hide_banner", "-loglevel", "error",

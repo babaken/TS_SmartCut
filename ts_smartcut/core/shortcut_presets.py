@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from ts_smartcut.core.settings_manager import get_config_dir
+from ts_smartcut.system.atomic_file import write_text_atomic
 
 logger = logging.getLogger(__name__)
 
@@ -187,6 +188,6 @@ class ShortcutPresetManager:
         }
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+            write_text_atomic(self.path, json.dumps(data, indent=2, ensure_ascii=False))
         except OSError as e:
             logger.warning("Could not save the shortcut presets: %s: %s", self.path, e)

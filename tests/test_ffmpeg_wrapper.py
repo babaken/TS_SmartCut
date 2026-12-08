@@ -393,3 +393,61 @@ def test_keyframe_read_stops_on_cancel(sample_video, isolated_keyframe_cache_dir
         wrapper.get_keyframes(sample_video)
     wrapper.cancel_event.clear()
     assert wrapper.get_keyframes(sample_video)  # 覚えていないので、読み直して正しく返す
+
+
+def test_stream_packets_pair_fields_from_the_first_keyframe(monkeypatch, tmp_path):
+    # ffprobe の印(flags)の K を読んで、フィールドの組を最初のキーフレームから作る。読み始めが前のフレームの
+    # 2 つ目のフィールドだと、全部を「キーフレームでない」として渡していた頃は、それを I の 1 つ目のフィールドと
+    # 組にして、以後の組が半フレームずれた(2026-12-08 のレビュー)
+    import subprocess
+
+    field = 1001 / 60000
+    lines = [f"0,{1 - field:.6f},{field:.6f},___,"]  # 前のフレームの 2 つ目のフィールドだけ
+    for frame in (0, 2, 1):  # デコード順(I, P, B)
+        pts = 1 + frame * 2 * field
+        flags = "K__" if frame == 0 else "___"
+        lines += [f"0,{pts:.6f},{field:.6f},{flags},", f"0,{pts + field:.6f},{field:.6f},___,"]
+    output = "\n".join(lines).encode()
+    monkeypatch.setattr(wrapper_module, "run_until_stalled",
+                        lambda cmd, seconds, cancel_event=None: subprocess.CompletedProcess(cmd, 0, output, b""))
+    packets = FFmpegWrapper().get_stream_packets(tmp_path / "x.ts", [0], frame_rates={0: 30000 / 1001})
+    assert [round(pts, 4) for pts, _ in packets[0]] == [round(1 - field, 4)] + [
+        round(1 + k * 2 * field, 4) for k in range(3)]
+    assert packets[0][0][1] == pytest.approx(field, abs=1e-6)
+    assert all(duration == pytest.approx(2 * field, abs=1e-6) for _, duration in packets[0][1:])
+
+
+def _make_small(path, vcodec, *extra):
+    import subprocess
+
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=d=0.5:s=160x120:r=30000/1001",
+                    "-c:v", vcodec, *extra, str(path)], check=True)
+    return path
+
+
+@pytest.mark.parametrize("name, vcodec, extra", [
+    ("h264.ts", "libx264", ("-f", "mpegts")),
+    ("mpeg2.ts", "mpeg2video", ("-f", "mpegts")),
+    ("h264.m2ts", "libx264", ("-f", "mpegts", "-mpegts_m2ts_mode", "1")),
+    ("mpeg2.mts", "mpeg2video", ("-f", "mpegts", "-mpegts_m2ts_mode", "1")),
+])
+def test_ts_container_is_accepted_whatever_the_codec(tmp_path, name, vcodec, extra):
+    # 確かめるのは入れ物(形式 mpegts)だけ。188 バイトの TS も 192 バイトの M2TS も、MPEG-2 も H.264 も開く
+    path = _make_small(tmp_path / name, vcodec, *extra)
+    info = FFmpegWrapper().get_file_info(path, require_mpegts=True)
+    assert info.video_codec == ("h264" if vcodec == "libx264" else "mpeg2video")
+
+
+@pytest.mark.parametrize("name", ["list.ts", "list.m2ts", "list.mts"])
+def test_a_concat_list_named_like_a_ts_is_refused(tmp_path, name):
+    # 名前が .ts でも中身が ffmpeg の連結リストのテキストなら E207 で断る(2026-12-07 のセキュリティ診断。
+    # ffprobe は連結リストの中の動画を読んで、動画として開けてしまった)
+    from ts_smartcut.errors import ValidationError
+
+    _make_small(tmp_path / "a.ts", "libx264", "-f", "mpegts")
+    listing = tmp_path / name
+    listing.write_text("ffconcat version 1.0\nfile a.ts\n", encoding="utf-8")
+    assert FFmpegWrapper().get_file_info(listing).video_codec == "h264"  # 確かめない時は開けてしまう
+    with pytest.raises(ValidationError) as excinfo:
+        FFmpegWrapper().get_file_info(listing, require_mpegts=True)
+    assert excinfo.value.code == "E207"

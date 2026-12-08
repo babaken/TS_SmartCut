@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Union
 
 from ts_smartcut.ffmpeg.compat import MIN_FFMPEG_MAJOR
-from ts_smartcut.system.child_processes import no_window
+from ts_smartcut.system.child_processes import no_window, resolve_tool
 
 _VERSION_ARGS: Dict[str, List[str]] = {
     "ffmpeg": ["-version"],
@@ -48,7 +48,7 @@ class DependencyChecker:
     def _run_version(exe: Union[str, Path], args: List[str], timeout: float = 5) -> Optional[str]:
         try:
             result = subprocess.run(
-                [str(exe), *args],
+                [str(resolve_tool(exe)), *args],
                 capture_output=True,
                 text=True, encoding="utf-8", errors="replace",
                 timeout=timeout,

@@ -13,6 +13,7 @@ from typing import Optional
 
 from ts_smartcut.models import AppSettings
 from ts_smartcut.system.app_dir import app_base_dir
+from ts_smartcut.system.atomic_file import write_text_atomic
 
 
 # 設定・記録 DB・ログのフォルダをこのパスに変える環境変数(テストとスクリーンショットの
@@ -41,9 +42,7 @@ class SettingsManager:
         """設定をJSONファイルへ保存する。保存先パスを返す。"""
         path = path or get_default_settings_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(settings.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8"
-        )
+        write_text_atomic(path, json.dumps(settings.to_dict(), indent=2, ensure_ascii=False))
         return path
 
     @staticmethod

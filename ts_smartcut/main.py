@@ -52,6 +52,9 @@ def _show_startup_error(error: AppDirNotWritableError) -> None:
         lang = LanguageManager()
     text = lang.get("messages.app_dir_not_writable", path=error.path, code=error.code, reason=error.reason)
     _app = QApplication.instance() or QApplication(sys.argv)  # メッセージの表示に必要
+    from ts_smartcut.gui.plain_text import install_plain_text_filter
+
+    install_plain_text_filter(_app)  # パスを HTML として描かない
     QMessageBox.critical(None, lang.get("messages.startup_error_title"), text)
 
 

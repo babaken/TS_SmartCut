@@ -572,8 +572,15 @@ def _compute_features(
             except OSError as e:
                 logger.warning("Could not start the logo image reader: %s (%s)", file_path, e)
 
-    process = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               **no_window())
+    try:
+        process = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   **no_window())
+    except BaseException:
+        # 先に起動したロゴ画像用の ffmpeg は、標準入力を待ったまま残る(2026-12-08 のレビュー)
+        if image_reader is not None:
+            image_reader.kill()
+            image_reader.wait()
+        raise
     end_with_this_process(process)
     stderr_chunks: List[bytes] = []
     stderr_thread = threading.Thread(target=lambda: stderr_chunks.append(process.stderr.read()), daemon=True)

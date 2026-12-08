@@ -11,6 +11,7 @@ from pathlib import Path
 
 from ts_smartcut.errors import ProjectError
 from ts_smartcut.models import Project
+from ts_smartcut.system.atomic_file import write_text_atomic
 
 CURRENT_PROJECT_VERSION = "8.3"
 
@@ -21,9 +22,7 @@ class ProjectManager:
         """プロジェクトをJSONファイルへ保存する。"""
         data = project.to_dict()
         try:
-            Path(path).write_text(
-                json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8"
-            )
+            write_text_atomic(path, json.dumps(data, indent=2, ensure_ascii=False))
         except OSError as e:
             raise ProjectError("E401", key="exceptions.project_write_failed", error=e)
 

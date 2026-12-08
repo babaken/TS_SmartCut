@@ -1,4 +1,5 @@
 import dataclasses
+import subprocess
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QMessageBox
@@ -30,7 +31,9 @@ def test_help_menu_about_shows_version(window, monkeypatch):
     from ts_smartcut import __version__
 
     shown = []
-    monkeypatch.setattr(QMessageBox, "about", lambda parent, title, text: shown.append((title, text)))
+    # 本物の箱はクリック待ちで止まるので、exec で中身だけ控える
+    monkeypatch.setattr(QMessageBox, "exec",
+                        lambda box: shown.append((box.windowTitle(), box.text(), box.textFormat())) or 0)
     help_menu = window.menuBar().actions()[-1].menu()
     about_action = next(a for a in help_menu.actions() if a.text() == "バージョン情報")
     assert about_action.isEnabled() is True
@@ -40,6 +43,8 @@ def test_help_menu_about_shows_version(window, monkeypatch):
     assert len(shown) == 1
     assert shown[0][0] == "バージョン情報"
     assert f"TS_SmartCut {__version__}" in shown[0][1]
+    # HTML のまま表示する(アプリ全体の文字のままの表示から外す)
+    assert shown[0][2] == Qt.TextFormat.RichText
 
 
 def test_theme_applied_by_default(window):
@@ -74,12 +79,15 @@ def test_open_nonexistent_file_shows_error_without_crashing(window, tmp_path, mo
     assert len(errors) == 1
 
 
-def test_progressive_recording_is_refused_when_opened(window, sample_video, monkeypatch):
+def test_progressive_recording_is_refused_when_opened(window, sample_video, tmp_path, monkeypatch):
     # 対象はインターレース・ソフトテレシネの放送の録画だけ。プログレッシブは開かない(E206、2026-11-17)
+    progressive_ts = tmp_path / "progressive.ts"
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(sample_video),
+                    "-c", "copy", "-y", str(progressive_ts)], check=True, capture_output=True)
     errors = []
     monkeypatch.setattr(QMessageBox, "critical", lambda *a, **k: errors.append(a))
 
-    assert window.open_file(sample_video) is False
+    assert window.open_file(progressive_ts) is False
 
     assert window.file_info is None
     assert len(errors) == 1
@@ -92,10 +100,11 @@ def test_open_file_loads_info_and_enables_controls(window, interlaced_sample_vid
     window.open_file(interlaced_sample_video)
 
     assert window.file_info is not None
-    assert window.file_info.total_frames == 75
-    assert "sample.mp4" in window.windowTitle()
-    assert "sample.mp4" in window.file_info_label.text()
-    assert window.seek_slider.maximum() == 74
+    # TS はフレーム数を持たないので全体の長さから見積もる(音声が映像より 23 ms 早く始まり 76 になる)
+    assert window.file_info.total_frames in (75, 76)
+    assert "sample.ts" in window.windowTitle()
+    assert "sample.ts" in window.file_info_label.text()
+    assert window.seek_slider.maximum() == window.file_info.total_frames - 1
     assert window.play_pause_button.isEnabled() is True
 
 
@@ -115,8 +124,8 @@ def test_file_info_line_shows_station_and_program(window, interlaced_sample_vide
     _forget_registrations(window)
     window.open_file(interlaced_sample_video)
     pump_events(qapp, lambda: False, timeout_ms=300)
-    assert window.program_info is None  # MP4 には番組情報が無い
-    assert window.file_info_label.text().startswith("sample.mp4")
+    assert window.program_info is None  # ffmpeg で作った TS には番組情報が無い
+    assert window.file_info_label.text().startswith("sample.ts")
     base = window.file_info_label.text()
 
     start = datetime(2026, 9, 30, 22, 0, tzinfo=JST)
@@ -290,10 +299,11 @@ def test_toggle_pause_changes_playback_state(window, qapp):
 
 
 def test_position_polling_updates_time_label(window, qapp):
+    initial = window.time_label.text()
     window.preview_widget.controller._mpv.pause = False
-    pump_events(qapp, lambda: window.time_label.text() != "00:00:00.000 (Frame: 0 / 75)", timeout_ms=2000)
+    pump_events(qapp, lambda: window.time_label.text() != initial, timeout_ms=2000)
 
-    assert window.time_label.text() != "00:00:00.000 (Frame: 0 / 75)"
+    assert window.time_label.text() != initial
 
 
 # ---- テーマ切替 -----------------------------------------------------------
@@ -432,7 +442,7 @@ def test_add_to_batch_without_keep_ranges_is_refused(window, interlaced_sample_v
 def _open_as_vfr(window, interlaced_sample_video, monkeypatch):
     real_get_file_info = window.ffmpeg.get_file_info
     monkeypatch.setattr(window.ffmpeg, "get_file_info",
-                        lambda path: dataclasses.replace(real_get_file_info(path), is_vfr=True))
+                        lambda path, **kw: dataclasses.replace(real_get_file_info(path, **kw), is_vfr=True))
     warnings = []
     monkeypatch.setattr(QMessageBox, "warning", lambda parent, title, text: warnings.append(text))
     monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)

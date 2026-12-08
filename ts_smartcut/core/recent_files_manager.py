@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from ts_smartcut.core.settings_manager import get_default_settings_path
+from ts_smartcut.system.atomic_file import write_text_atomic
 
 logger = logging.getLogger(__name__)
 
@@ -45,9 +46,7 @@ class RecentFilesManager:
     def _save(self) -> None:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.path.write_text(
-                json.dumps([str(p) for p in self.files], indent=2, ensure_ascii=False), encoding="utf-8"
-            )
+            write_text_atomic(self.path, json.dumps([str(p) for p in self.files], indent=2, ensure_ascii=False))
         except OSError as e:
             logger.warning("Could not save the recent files list: %s: %s", self.path, e)
 

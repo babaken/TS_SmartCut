@@ -101,8 +101,8 @@ def test_encode_locks_the_window_follows_progress_and_reports_done(opened, messa
         ["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
          "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", str(output)],
         capture_output=True, text=True,
-    ).stdout.strip()
-    assert int(frames) == 35 + 20
+    ).stdout.split()
+    assert int(frames[0]) == 35 + 20  # TS は番組(program)の分も同じ値が出る
     # プレビュー(とシークバー)は処理中の位置(残す区間の中)へ動いた
     assert seeks and all(5 <= f < 40 or 50 <= f < 70 for f in seeks)
     # mpvの移動が終わる前は位置のポーリングが途中の位置を書くことがあるので、揃うまで待つ

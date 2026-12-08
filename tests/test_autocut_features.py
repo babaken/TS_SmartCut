@@ -317,3 +317,36 @@ def test_pictures_whose_time_goes_backwards_are_skipped_not_the_rest():
     assert positions[np.asarray(idx)].tolist() == [0, 1, 2, 3, 5, 6, 8, 10]  # 飛ばしたコマは使わない
     assert np.asarray(first).all()
     assert increasing_pictures(np.zeros(0)).tolist() == []
+
+
+def test_logo_image_reader_is_stopped_when_the_main_ffmpeg_cannot_start(mpeg2_ts, monkeypatch):
+    # ロゴ画像用の ffmpeg を起動した後で本体の ffmpeg の起動に失敗すると、ロゴ画像用の ffmpeg が標準入力を
+    # 待ったまま残っていた(2026-12-08 のレビュー)
+    from ts_smartcut.autocut import features as features_module
+
+    readers = []
+
+    class FakeReader:
+        def __init__(self, *args, **kwargs):
+            self.calls = []
+            readers.append(self)
+
+        def kill(self):
+            self.calls.append("kill")
+
+        def wait(self):
+            self.calls.append("wait")
+
+    real_popen = subprocess.Popen
+
+    def popen(cmd, *args, **kwargs):
+        if "-stats_mux_pre" in cmd:
+            raise OSError("cannot start")
+        return real_popen(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(features_module, "corner_geometry", lambda *args: object())
+    monkeypatch.setattr(features_module, "_LogoImageReader", FakeReader)
+    monkeypatch.setattr(features_module.subprocess, "Popen", popen)
+    with pytest.raises(OSError):
+        compute_features(mpeg2_ts, FPS, [KeepRange(0, 100)])
+    assert len(readers) == 1 and readers[0].calls == ["kill", "wait"]

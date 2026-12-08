@@ -26,7 +26,8 @@ import subprocess
 import sys
 import threading
 import time
-from typing import List, Optional
+from pathlib import Path
+from typing import List, Optional, Union
 
 logger = logging.getLogger(__name__)
 
@@ -149,6 +150,34 @@ def forget_bundled_qt_paths(environ=None) -> None:
     QCoreApplication.setLibraryPaths(QCoreApplication.libraryPaths())
     env.pop("QT_PLUGIN_PATH", None)
     env.pop("QML2_IMPORT_PATH", None)
+
+
+def resolve_tool(name: Union[str, Path]) -> Union[str, Path]:
+    """名前だけで指定した外部の実行ファイル(ffmpeg・ffprobe・mpv)を、Windows では探す場所を決めて絶対パスに
+    する。見つからなければ名前のまま返す(起動に失敗し、今までどおり「見つからない」になる)。
+
+    名前のまま起動すると、Windows はアプリのフォルダの次に、今いるフォルダ(カレントディレクトリ)を PATH
+    より先に探す(2026-12-07 のセキュリティ診断)。探すのは、今まで探されていた場所から今いるフォルダを
+    除いたもの: アプリ(実行ファイル)のフォルダ、Windows のシステムのフォルダ、PATH の各フォルダ(絶対パスの
+    ものだけ)。名前に足す拡張子は .exe だけ(名前のまま起動した時と同じ)。Linux は PATH だけを探すので
+    そのまま。"""
+    if sys.platform != "win32":
+        return name
+    text = str(name)
+    if not text or os.path.dirname(text) or os.path.isabs(text):
+        return name
+    filename = text if text.lower().endswith(".exe") else text + ".exe"
+    system_root = os.environ.get("SystemRoot", "")
+    folders = [os.path.dirname(os.path.abspath(sys.executable))]
+    if system_root:
+        folders += [os.path.join(system_root, "System32"), system_root]
+    folders += [p.strip('"') for p in os.environ.get("PATH", "").split(os.pathsep)]
+    for folder in folders:
+        if folder and os.path.isabs(folder):
+            candidate = os.path.join(folder, filename)
+            if os.path.isfile(candidate):
+                return candidate
+    return name
 
 
 def no_window() -> dict:

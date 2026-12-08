@@ -92,3 +92,70 @@ def test_files_still_open_are_kept_and_not_counted(tmp_path):
     assert (stale / "temp_writing.ts").exists()
     assert remove_stale_temp_files(tmp_path).count == 1  # 閉じた後なら消せる
     assert not stale.exists()
+
+
+def test_cleanup_does_not_create_the_lock_of_a_new_empty_run_dir(tmp_path, monkeypatch):
+    # 別の処理が作ったばかりで、まだ .lock を開いていない(空の)フォルダ: .lock を作らずにフォルダだけ消す
+    # (作った処理は作り直す、2026-12-08 のレビュー)
+    import builtins
+
+    empty = tmp_path / "run_new"
+    empty.mkdir()
+    opened = []
+    real_open = builtins.open
+
+    def spy_open(path, *args, **kwargs):
+        opened.append(str(path))
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", spy_open)
+    assert remove_stale_temp_files(tmp_path).count == 0
+    monkeypatch.undo()
+    assert not empty.exists()
+    assert not any(p.endswith(".lock") for p in opened)
+
+
+def test_locked_run_dir_makes_a_new_folder_when_cleanup_took_the_lock(tmp_path, monkeypatch):
+    # 作ってからロックするまでの間に、別の処理の掃除が先にロックを取った: 別の名前で作り直す
+    from ts_smartcut.system import temp_file_manager as tfm
+
+    real_try_lock = tfm._try_lock
+    calls = []
+
+    def try_lock(handle):
+        calls.append(handle.name)
+        if len(calls) == 1:
+            return False  # 掃除がロックを持っている
+        return real_try_lock(handle)
+
+    monkeypatch.setattr(tfm, "_try_lock", try_lock)
+    with locked_run_dir(tmp_path) as run_dir:
+        assert len(calls) == 2
+        assert str(run_dir) in calls[1]
+        assert remove_stale_temp_files(tmp_path).count == 0  # 使っている方は消さない
+        assert run_dir.exists()
+
+
+def test_locked_run_dir_makes_a_new_folder_when_its_lock_file_was_deleted(tmp_path, monkeypatch):
+    # ロックを取った .lock が、もうフォルダに無い(掃除が消した): 別の名前で作り直す
+    from ts_smartcut.system import temp_file_manager as tfm
+
+    real_same = tfm._is_same_file
+    calls = []
+
+    def is_same_file(handle, path):
+        calls.append(path)
+        return False if len(calls) == 1 else real_same(handle, path)
+
+    monkeypatch.setattr(tfm, "_is_same_file", is_same_file)
+    with locked_run_dir(tmp_path) as run_dir:
+        assert len(calls) == 2 and calls[1].parent == run_dir
+
+
+def test_locked_run_dir_gives_up_after_a_few_attempts(tmp_path, monkeypatch):
+    from ts_smartcut.system import temp_file_manager as tfm
+
+    monkeypatch.setattr(tfm, "_try_lock", lambda handle: False)
+    with pytest.raises(OSError):
+        with locked_run_dir(tmp_path):
+            pass

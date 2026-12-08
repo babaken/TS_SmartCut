@@ -14,7 +14,7 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Any, Callable, List, Optional
 
 from ts_smartcut.core import script_output
 from ts_smartcut.core.output_manager import OutputManager, copy_file
@@ -75,6 +75,9 @@ class BatchManager:
         self.is_running: bool = False
         self.thread: Optional[threading.Thread] = None
         self.stop_requested: bool = False
+        # 中止(cancel)の時だけ立つ。停止(stop)は今の項目を終えてから止まるだけなので、その後のスキップは
+        # スキップとして扱う(停止の後に押したスキップが E504 のエラーになった、2026-12-08 のレビュー)
+        self.cancel_requested: bool = False
         self.skip_requested: bool = False
         self._lock = threading.Lock()
         # 中止・スキップの印を立てる・消す所を一度に一つにする(印を消すのと中止が重なって中止が消えないように)
@@ -198,6 +201,7 @@ class BatchManager:
                 return False
             self.is_running = True
             self.stop_requested = False
+            self.cancel_requested = False
             # 止まっている時に押したスキップを残さない(次に変換した項目が Skipped になった、2026-11-17)
             self.skip_requested = False
             self.current_index = 0
@@ -218,6 +222,7 @@ class BatchManager:
         E504になり、作りかけの出力ファイルは消す。残りの項目も始めない。"""
         with self._control_lock:
             self.stop_requested = True
+            self.cancel_requested = True
             self.ffmpeg.cancel_event.set()
             self._feature_stop.set()
 
@@ -312,7 +317,7 @@ class BatchManager:
                     self._process_item(item, index, start_time, progress_callback)
                 except Exception as exc:  # noqa: BLE001 - バッチは1アイテムの失敗で全体を止めない
                     if (isinstance(exc, ProcessingCancelledError) and self.skip_requested
-                            and not self.stop_requested):
+                            and not self.cancel_requested):
                         # スキップで ffmpeg を止めた。作りかけの出力は run_<id>/ ごと消えている
                         logger.info("Skipped: %s", item.file_info.file_path)
                         item.status = STATUS_SKIPPED
@@ -362,7 +367,7 @@ class BatchManager:
             worker.compute_now(job, stop_event=self._feature_stop, progress=progress)
         except Exception as e:  # noqa: BLE001 - 自動カットの失敗でバッチを止めない
             logger.warning("Feature computation failed: %s (%s)", job.file_path, e)
-        if self._feature_stop.is_set() and not self.stop_requested:
+        if self._feature_stop.is_set() and not self.cancel_requested:
             self._feature_stop.clear()  # スキップ: 次の録画は計算する
 
     def _record_autocut_done(self, item: BatchItem):
